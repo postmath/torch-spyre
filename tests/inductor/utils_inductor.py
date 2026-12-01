@@ -141,6 +141,15 @@ def dl16_round(t: torch.Tensor) -> torch.Tensor:
     return t.bfloat16().float()
 
 
+def assert_layout_equal(
+    tc: unittest.TestCase, actual: SpyreTensorLayout, expected: SpyreTensorLayout
+) -> None:
+    """Assert two SpyreTensorLayouts are equal, valid_elements included."""
+    tc.assertEqual(actual, expected)
+    # TODO(#5938): drop once SpyreTensorLayout's == compares valid_elements.
+    tc.assertEqual(actual.valid_elements, expected.valid_elements)
+
+
 @functools.lru_cache(maxsize=None)
 def unique_randn_along_dim(
     shape,
