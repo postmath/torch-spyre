@@ -1360,6 +1360,20 @@ def test_an_unlisted_pointwise_op_has_no_compute_term(compute_op):
             ) == cost_model.predict_ops([_pointwise("", cores, lx=lx)])
 
 
+def test_pointwise_compute_counts_the_padding_an_uneven_tile_computes():
+    """An uneven tiling runs the last tile into padding (#741 stage 2): the op
+    computes ``out_pad`` times its output, symbolically during the solve."""
+    params = CostParams()
+    pad = sympy.Symbol("padded_buf1_o0", integer=True, positive=True)
+    op = _pointwise("mul:int32", 4)
+    plain = cost_model.predict_ops([op], params)
+    op.out_pad = pad / 10
+    expression = cost_model.predict_ops([op], params)
+    assert expression.free_symbols == {pad}
+    assert float(expression.xreplace({pad: 10})) == pytest.approx(plain)
+    assert float(expression.xreplace({pad: 12})) == pytest.approx(plain * 1.2)
+
+
 def test_an_empty_pointwise_table_disables_the_term():
     params = CostParams(pointwise_core_ns_per_elem={})
     assert cost_model.predict_ops([_pointwise("mul:int32", 1)], params) == 0

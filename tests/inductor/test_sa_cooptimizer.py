@@ -1562,6 +1562,27 @@ class CostExprScoringTest(TestCase):
         )
         self.assertEqual(solver._score_fn([tiled], frozenset()), 0)
 
+    def test_the_padded_extent_symbol_drives_the_score(self):
+        # An uneven count runs the last tile into padding (#741 stage 2): the
+        # buffer's padded-extent symbol binds to count * ceil(extent / count)
+        # under the chosen config's tiling, and to the device extent where the
+        # count divides the range or the axis is untiled.
+        buf = _cdbuf("A", [], {})
+        buf.division_space = _two_axis_space(tiling=_tiling_space({0: [2, 3]}))
+        buf.padded_extents = {0: (10, 10)}
+        solver = SaCoOptimizingSolver([buf], 1 << 30, 128)
+        (sym,) = buf.sym_padded_extents.values()
+        solver.plan_layout_and_core_divisions(sym * 10)
+        self.assertIsNotNone(solver._score_fn)
+        expected = {TileSpec(): 10, _tile(2): 10, _tile(3): 12}
+        for tiling, extent in expected.items():
+            with self.subTest(tiling=tiling):
+                config = _config(CoreDivision(splits={_AXIS_0: 2}, tiling=tiling))
+                self.assertEqual(
+                    solver._score_fn([config], frozenset()),
+                    utils.to_fixed_us(extent * 10 / 1000),
+                )
+
     def test_a_space_without_tilings_declares_no_tile_symbol(self):
         # Every engine but this one, and this one with auto_coarse_tiling off.
         plain = _cdbuf("A", [], {})
@@ -1798,6 +1819,11 @@ _TILE_2 = TileSpec((TileAxis(host_dim=0, count=2),))
 _TILE_4 = TileSpec((TileAxis(host_dim=0, count=4),))
 
 
+def _tile(count):
+    """One output level of ``count`` tiles on host dim 0."""
+    return TileSpec((TileAxis(host_dim=0, count=count),))
+
+
 class TilingBoundaryResidencyTest(TestCase):
     """``SaCoOptimizingSolver._read_across_a_tiling_boundary``."""
 
@@ -1865,6 +1891,18 @@ class TilingInTheConfigTest(TestCase):
         self.assertEqual(solver._per_core_size(0, tiled), 128)
         # And the two are different *choices*, not one division seen twice.
         self.assertNotEqual(untiled, tiled)
+
+    def test_an_uneven_tiling_takes_its_footprint_from_the_tile_size(self):
+        """An uneven count's tiles are ``ceil(extent / count)`` long (#741
+        stage 2), so ``size / count`` would understate the footprint: the
+        packer sees the predicted tile (``tile_sizes``) over the partition."""
+        buf = _cdbuf("A", [], {}, divisions=_TWO_AXIS_MENU)  # size 1024
+        buf.tile_sizes = {_tile(3): 400}
+        solver = _primed([buf], 1 << 30)
+        space = _two_axis_space(tiling=_tiling_space({0: [3]}))
+        source = _GeneratedDivisions(space, solver._sources[0].seed())
+        tiled = source.config_for(space.division({_AXIS_0: 2}, _tile(3)))
+        self.assertEqual(solver._per_core_size(0, tiled), 200)
 
     def test_the_flip_alphabet_gains_the_tile_levels(self):
         space = _two_axis_space(tiling=_tiling_space())

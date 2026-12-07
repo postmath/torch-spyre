@@ -3614,6 +3614,57 @@ class TestIdleCoreTiebreak(TestCase):
                 self.assertEqual(_cores_used(planned, "tied"), [32] * 5)
 
 
+def _uneven_menu(name):
+    """A buffer offered tilings of 1, 2 and 3 on an output range of 10 whose
+    device extent is 10: 3 is uneven, so its tiles of 4 run the op over 12
+    (#741 stage 2)."""
+    buffer = CoreDivisionBuffer(
+        name,
+        64,
+        [0, 1],
+        core_divisions=[
+            CoreDivision(tiling=TileSpec((TileAxis(host_dim=0, count=count),)))
+            for count in (1, 2, 3)
+        ],
+        residency_reason="no consumer reads it from LX",
+    )
+    buffer.padded_extents = {0: (10, 10)}
+    return buffer
+
+
+@unittest.skipUnless(_HAS_ORTOOLS, "needs ortools")
+class TestPaddedExtentSymbol(TestCase):
+    """CP-SAT binds a buffer's padded-extent symbol to the chosen tiling's
+    padded extent, so a price on padding steers the choice. (The SA
+    co-optimizer takes tilings from a division space, never from a menu; its
+    binding is tested in ``test_sa_cooptimizer.py``.)"""
+
+    def test_padding_is_bound_per_division(self):
+        buffer = _uneven_menu("u")
+        (padded,) = buffer.sym_padded_extents.values()
+        self.assertEqual(
+            [buffer.padded_extent(0, cd.tiling) for cd in buffer.core_divisions],
+            [10, 10, 12],
+        )
+        self.assertEqual(padded.name, "padded_u_o0")
+
+    def test_a_price_on_padding_steers_away_from_an_uneven_count(self):
+        """More tiles pay 1000 / count, so 3 beats 2 by 167 without the
+        padding term, and loses to it by 33 with it."""
+        for priced, expected in ((False, 3), (True, 2)):
+            with self.subTest(priced=priced):
+                buffer = _uneven_menu("u")
+                (padded,) = buffer.sym_padded_extents.values()
+                (count,) = buffer.sym_tile_counts.values()
+                work = 100 * padded if priced else 1000
+                planned = CpSatLayoutSolver(
+                    [buffer], size=LARGE_SIZE, alignment=1
+                ).plan_layout_and_core_divisions(work + 1000 / count)
+                (chosen,) = planned
+                tiling = chosen.core_divisions[chosen.chosen_division].tiling
+                self.assertEqual(tiling.count_for((0, False)), expected)
+
+
 if __name__ == "__main__":
     import unittest
 

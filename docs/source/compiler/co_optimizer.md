@@ -251,7 +251,11 @@ two kinds of symbol, one pair per buffer: `sym_is_lx` (1 if the buffer ends up L
 it spills to HBM) and `sym_core_divs` (which division was chosen). Simulated annealing, choosing
 coarse tilings, adds a third, `sym_tile_counts`: one tile count per axis the buffer's op may
 tile (see [b) LX placement, work division, and coarse
-tiling](#b-lx-placement-work-division-and-coarse-tiling)). `predict_ops`'s real model
+tiling](#b-lx-placement-work-division-and-coarse-tiling)). An output axis a candidate may tile with
+a count that does not divide it also carries `sym_padded_extents`: how far the op then runs along
+that dim, `count * ceil(extent / count)`, since its last tile runs into padding (#741). The cost
+model scales the op's output traffic and pointwise compute by it over the device extent, so the
+solve sees the work the padding costs. `predict_ops`'s real model
 has many more terms (turnaround, replicated-read pricing, access-pattern bandwidth overrides,
 and per-bundle dedup for a graph-boundary input a fused kernel's clone-in loads only once — see
 its docstring); simplified down to the shape that matters for co-optimization:

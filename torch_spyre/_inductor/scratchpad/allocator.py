@@ -3138,10 +3138,25 @@ def _spec_within_read_distance(
     agree on what "fits". Fails open: any evaluation error (e.g. a post-tile
     layout that cannot be reconstructed for this candidate) keeps the spec
     rather than dropping a possibly-valid tiling.
+
+    The validator divides exactly, so a spec whose count does not divide an
+    output range (#741 stage 2) is judged by the untiled op instead. That is
+    sound: a tile reads a subset of what the untiled op reads, through the
+    same indices, and writes a smaller buffer of its own, so no span grows.
+    An uneven count is therefore never offered to relieve a span, only to
+    shrink a working set.
     """
+    from torch_spyre._inductor.wsr.loop_tiling_common import is_uneven_tiling
     from torch_spyre._inductor.wsr.span_overflow_hint_analysis import (
         _remaining_span_candidates_after_tile,
     )
+
+    if any(
+        not axis.is_reduction
+        and is_uneven_tiling(op.data.ranges[axis.host_dim], axis.count)
+        for axis in spec.axes
+    ):
+        return _spec_within_read_distance(op, TileSpec(), max_cores)
 
     split_by_host_dim = {
         axis.host_dim: axis.count for axis in spec.axes if not axis.is_reduction
@@ -3292,6 +3307,80 @@ def commit_divisions(
         deferred.discard(op.name)
 
 
+def _uneven_tile_sizes(
+    op: ComputedBuffer, buffer: CoreDivisionBuffer
+) -> dict[TileSpec, int]:
+    """``CoreDivisionBuffer.tile_sizes`` for ``op``'s output: the device bytes
+    of one tile under each tiling the solve may choose -- one on the menu, or
+    one the SA co-optimizer may generate from the division space -- whose count
+    does not divide the output range it tiles (#741 stage 2). Each tile is
+    ``ceil(extent / count)`` long, which ``size / count`` would understate;
+    the bytes are read off the tile layout ``predict_frame`` predicts, the one
+    the apply builds, so ``check_priced_footprints`` agrees with them.
+    """
+    from torch_spyre._inductor.wsr.loop_tiling_common import is_uneven_tiling
+    from torch_spyre._inductor.wsr.tile_prediction import predict_frame
+
+    sizes: dict[TileSpec, int] = {}
+    for tiling in _solvable_tilings(buffer):
+        if not any(
+            not axis.is_reduction
+            and is_uneven_tiling(op.data.ranges[axis.host_dim], axis.count)
+            for axis in tiling.axes
+        ):
+            continue
+        frame = predict_frame(op, tiling)
+        if frame is not None:
+            sizes[tiling] = get_device_size_in_bytes(frame.layout.device_layout)
+    return sizes
+
+
+def _solvable_tilings(buffer: CoreDivisionBuffer) -> list[TileSpec]:
+    """Every tiling the solve may choose for ``buffer``: one on its menu, or
+    one the SA co-optimizer may generate from its division space."""
+    tilings = dict.fromkeys(cd.tiling for cd in buffer.core_divisions)
+    space = buffer.division_space
+    if space is not None and space.tiling is not None:
+        for dim in space.tiling.output_dims:
+            for count in space.tiling.counts(dim):
+                tilings[TileSpec((TileAxis(dim, count),))] = None
+    return list(tilings)
+
+
+def _uneven_padded_extents(
+    op: ComputedBuffer, buffer: CoreDivisionBuffer
+) -> dict[int, tuple[int, int]]:
+    """``CoreDivisionBuffer.padded_extents`` for ``op``'s output: for each
+    output range a tiling the solve may choose divides unevenly (#741 stage 2),
+    the range's extent and the device extent of the dim it tiles. That dim is
+    the one ``padded_full_device_layout`` grows (``_uneven_output_dim``); a
+    range with none cannot be tiled unevenly, so it is left out."""
+    from torch_spyre._inductor.wsr.coarse_tile import _uneven_output_dim
+    from torch_spyre._inductor.wsr.loop_tiling_common import is_uneven_tiling
+
+    dims = dict.fromkeys(
+        axis.host_dim
+        for tiling in _solvable_tilings(buffer)
+        for axis in tiling.axes
+        if not axis.is_reduction
+        and is_uneven_tiling(op.data.ranges[axis.host_dim], axis.count)
+    )
+    layout = op.get_layout()
+    device_layout = getattr(layout, "device_layout", None)
+    if device_layout is None:
+        return {}
+    extents: dict[int, tuple[int, int]] = {}
+    for dim in dims:
+        device_dim, _ = _uneven_output_dim(op, dim, device_layout)
+        if device_dim is None:
+            continue
+        extents[dim] = (
+            int(op.data.ranges[dim]),
+            int(device_layout.device_size[device_dim]),
+        )
+    return extents
+
+
 def check_priced_footprints(
     graph: GraphLowering, allocation: Sequence[CoreDivisionBuffer]
 ) -> None:
@@ -3299,7 +3388,8 @@ def check_priced_footprints(
     placed at, or this raises.
 
     The solve divides the buffer's *total* size by
-    ``output_partition * output_tile_count``; the apply divides the op's
+    ``output_partition * output_tile_count`` -- or, for an uneven tiling, the
+    predicted tile by ``output_partition`` (``tile_sizes``); the apply divides the op's
     ranges per dim and rebuilds the device layout through
     ``_resize_device_layout``. Those agree only if resizing divides the
     device byte size exactly -- plausible, since ``build_tiling_space`` never
@@ -3866,7 +3956,10 @@ class CoOptimizingAllocator(ScratchpadAllocator):
         An op with a span-overflow ``menu`` is priced tiled whatever
         ``auto_coarse_tiling`` says: with its concrete tile counts when the menu
         holds one tiling, so the expression keeps no tile-count symbol, and by
-        the same symbolic counts when it holds several.
+        the same symbolic counts when it holds several. An output axis a
+        candidate may tile unevenly also carries its padded extent over the
+        device extent (``sym_padded_extents``), the extra output the last
+        tile computes and writes (#741 stage 2).
 
         ``program`` is the graph's; ``stands_in_for`` is the graph's op when
         ``op`` is a pricing view's stand-in for it (see ``extract_op_features``).
@@ -3885,6 +3978,7 @@ class CoOptimizingAllocator(ScratchpadAllocator):
         )
         ws = _work_slices(op, division)
         sym_tiling: dict = {}
+        sym_padding: dict = {}
         if menu is not None and len(menu) == 1:
             (only,) = menu
             loop_vars, reason = try_resolve_tile_axis_loop_vars(op, only)
@@ -3892,6 +3986,10 @@ class CoOptimizingAllocator(ScratchpadAllocator):
                 raise Unsupported(reason)
             for var, axis in zip(loop_vars, only.axes):
                 sym_tiling[var] = sym_tiling.get(var, 1) * axis.count
+                if not axis.is_reduction and axis.host_dim in buffer.padded_extents:
+                    _, device = buffer.padded_extents[axis.host_dim]
+                    padded = buffer.padded_extent(axis.host_dim, only)
+                    sym_padding[var] = sympy.Rational(padded, device)
         elif menu is not None or config.auto_coarse_tiling:
             for (host_dim, is_reduction), symbol in buffer.sym_tile_counts.items():
                 spec = TileSpec((TileAxis(host_dim, 1, is_reduction),))
@@ -3900,6 +3998,10 @@ class CoOptimizingAllocator(ScratchpadAllocator):
                     raise Unsupported(reason)
                 (var,) = loop_vars
                 sym_tiling[var] = sym_tiling.get(var, 1) * symbol
+                padded = buffer.sym_padded_extents.get(host_dim)
+                if not is_reduction and padded is not None:
+                    _, device = buffer.padded_extents[host_dim]
+                    sym_padding[var] = padded / device
         return extract_op_features(
             op,
             ws,
@@ -3907,6 +4009,7 @@ class CoOptimizingAllocator(ScratchpadAllocator):
             stands_in_for=stands_in_for,
             is_lx=is_lx,
             sym_tiling=sym_tiling or None,
+            sym_padding=sym_padding or None,
             candidate_work_slices=[
                 _work_slices(op, candidate) for candidate in buffer.core_divisions
             ],
@@ -5026,6 +5129,9 @@ class CoOptimizingAllocator(ScratchpadAllocator):
                 buffer.division_space = self._division_space(
                     op, readers_by_name.get(output_name, ())
                 )
+            if isinstance(op, ComputedBuffer):
+                buffer.tile_sizes = _uneven_tile_sizes(op, buffer)
+                buffer.padded_extents = _uneven_padded_extents(op, buffer)
             if self._solver_chooses_tilings and isinstance(op, ComputedBuffer):
                 buffer.tile_reads = self._tile_reads(graph, op, op_by_name)
             buffers.append(buffer)
