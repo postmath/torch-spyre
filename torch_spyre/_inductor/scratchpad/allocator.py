@@ -181,6 +181,9 @@ from torch_spyre._inductor.scratchpad.lx_relayout import (
 )
 from torch_spyre._inductor.cost_model import CostParams
 from torch_spyre._inductor.op_spec import TensorWorkDivision
+from torch_spyre._inductor.wsr.coarse_tile import _uneven_output_dim
+from torch_spyre._inductor.wsr.loop_tiling_common import is_uneven_tiling
+from torch_spyre._inductor.wsr.tile_prediction import predict_frame
 
 _COST_PARAMS = CostParams(
     # we need a expression of both compute, mem_t
@@ -3146,7 +3149,6 @@ def _spec_within_read_distance(
     An uneven count is therefore never offered to relieve a span, only to
     shrink a working set.
     """
-    from torch_spyre._inductor.wsr.loop_tiling_common import is_uneven_tiling
     from torch_spyre._inductor.wsr.span_overflow_hint_analysis import (
         _remaining_span_candidates_after_tile,
     )
@@ -3318,9 +3320,6 @@ def _uneven_tile_sizes(
     the bytes are read off the tile layout ``predict_frame`` predicts, the one
     the apply builds, so ``check_priced_footprints`` agrees with them.
     """
-    from torch_spyre._inductor.wsr.loop_tiling_common import is_uneven_tiling
-    from torch_spyre._inductor.wsr.tile_prediction import predict_frame
-
     sizes: dict[TileSpec, int] = {}
     for tiling in _solvable_tilings(buffer):
         if not any(
@@ -3355,9 +3354,6 @@ def _uneven_padded_extents(
     the range's extent and the device extent of the dim it tiles. That dim is
     the one ``padded_full_device_layout`` grows (``_uneven_output_dim``); a
     range with none cannot be tiled unevenly, so it is left out."""
-    from torch_spyre._inductor.wsr.coarse_tile import _uneven_output_dim
-    from torch_spyre._inductor.wsr.loop_tiling_common import is_uneven_tiling
-
     dims = dict.fromkeys(
         axis.host_dim
         for tiling in _solvable_tilings(buffer)
