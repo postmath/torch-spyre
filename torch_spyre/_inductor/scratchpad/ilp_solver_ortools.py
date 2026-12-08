@@ -474,12 +474,10 @@ class _CoreDivisionBufferWithCpVars(_LifetimeBufferWithCpVars[CoreDivisionBuffer
             self.cp_tile_counts_raw = {
                 key: [v] for key, v in self.cp_tile_counts.items()
             }
-            self.cp_padded_extents = {
-                dim: b.padded_extent(dim, only.tiling) for dim in b.sym_padded_extents
+            self.cp_paddings = {
+                dim: b.padding(dim, only.tiling) for dim in b.sym_paddings
             }
-            self.cp_padded_extents_raw = {
-                dim: [v] for dim, v in self.cp_padded_extents.items()
-            }
+            self.cp_paddings_raw = {dim: [v] for dim, v in self.cp_paddings.items()}
             true, false = m.new_constant(1), m.new_constant(0)
             self.division_is = lambda i: true if i == 0 else false
             return
@@ -515,19 +513,21 @@ class _CoreDivisionBufferWithCpVars(_LifetimeBufferWithCpVars[CoreDivisionBuffer
         self.cp_tile_counts = cp_tile_counts
         self.cp_tile_counts_raw = cp_tile_counts_raw
 
-        # The padded extents an uneven tiling runs the op over, tied to the
-        # division index the same way.
-        cp_padded_extents: dict = {}
-        cp_padded_extents_raw: dict = {}
-        for dim, symbol in b.sym_padded_extents.items():
-            raw = [b.padded_extent(dim, cd.tiling) for cd in b.core_divisions]
+        # How far an uneven tiling runs the op past the device extent, tied to
+        # the division index the same way. The padding, not the padded extent:
+        # it stays below the tile count, so the printer's products over it stay
+        # within CP-SAT's bound (``CoreDivisionBuffer.padding``).
+        cp_paddings: dict = {}
+        cp_paddings_raw: dict = {}
+        for dim, symbol in b.sym_paddings.items():
+            raw = [b.padding(dim, cd.tiling) for cd in b.core_divisions]
             cp_var = m.new_int_var(min(raw), max(raw), symbol.name)
             m.add_element(self.division, raw, cp_var)
-            cp_padded_extents[dim] = cp_var
-            cp_padded_extents_raw[dim] = raw
+            cp_paddings[dim] = cp_var
+            cp_paddings_raw[dim] = raw
 
-        self.cp_padded_extents = cp_padded_extents
-        self.cp_padded_extents_raw = cp_padded_extents_raw
+        self.cp_paddings = cp_paddings
+        self.cp_paddings_raw = cp_paddings_raw
 
         # tie per-core footprint (output split only) and total core usage to the
         # chosen division index
@@ -883,9 +883,9 @@ class CpSatLayoutSolver(CoreDivisionLayoutSolver):
             for key, symbol in t.buffer.sym_tile_counts.items():
                 sym_map[symbol.name] = t.cp_tile_counts[key]
                 buffer_map[symbol.name] = (t, t.cp_tile_counts_raw[key])
-            for dim, symbol in t.buffer.sym_padded_extents.items():
-                sym_map[symbol.name] = t.cp_padded_extents[dim]
-                buffer_map[symbol.name] = (t, t.cp_padded_extents_raw[dim])
+            for dim, symbol in t.buffer.sym_paddings.items():
+                sym_map[symbol.name] = t.cp_paddings[dim]
+                buffer_map[symbol.name] = (t, t.cp_paddings_raw[dim])
 
         try:
             cp_cost = cost_expr_to_cpsat(model, sym_map, buffer_map, cost_expr)

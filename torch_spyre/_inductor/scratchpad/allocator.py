@@ -3954,8 +3954,9 @@ class CoOptimizingAllocator(ScratchpadAllocator):
         holds one tiling, so the expression keeps no tile-count symbol, and by
         the same symbolic counts when it holds several. An output axis a
         candidate may tile unevenly also carries its padded extent over the
-        device extent (``sym_padded_extents``), the extra output the last
-        tile computes and writes (#741 stage 2).
+        device extent, ``1 + padding / device`` over the padding symbol
+        (``sym_paddings``): the extra output the last tile computes and
+        writes (#741 stage 2).
 
         ``program`` is the graph's; ``stands_in_for`` is the graph's op when
         ``op`` is a pricing view's stand-in for it (see ``extract_op_features``).
@@ -3994,10 +3995,10 @@ class CoOptimizingAllocator(ScratchpadAllocator):
                     raise Unsupported(reason)
                 (var,) = loop_vars
                 sym_tiling[var] = sym_tiling.get(var, 1) * symbol
-                padded = buffer.sym_padded_extents.get(host_dim)
-                if not is_reduction and padded is not None:
+                padding = buffer.sym_paddings.get(host_dim)
+                if not is_reduction and padding is not None:
                     _, device = buffer.padded_extents[host_dim]
-                    sym_padding[var] = padded / device
+                    sym_padding[var] = 1 + padding / device
         return extract_op_features(
             op,
             ws,

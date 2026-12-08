@@ -252,13 +252,15 @@ it spills to HBM) and `sym_core_divs` (which division was chosen). Simulated ann
 coarse tilings, adds a third, `sym_tile_counts`: one tile count per axis the buffer's op may
 tile (see [b) LX placement, work division, and coarse
 tiling](#b-lx-placement-work-division-and-coarse-tiling)). An output axis a candidate may tile with
-a count that does not divide it also carries `sym_padded_extents`: how far the op then runs along
-that dim, `count * ceil(extent / count)`, since its last tile runs into padding (#741). The cost
-model scales the op's output traffic and pointwise compute by it over the device extent, so the
-solve sees the work the padding costs. `predict_ops`'s real model
-has many more terms (turnaround, replicated-read pricing, access-pattern bandwidth overrides,
-and per-bundle dedup for a graph-boundary input a fused kernel's clone-in loads only once — see
-its docstring); simplified down to the shape that matters for co-optimization:
+a count that does not divide it also carries `sym_paddings`: how far past the device extent the op
+then runs along that dim, `count * ceil(extent / count)` less the device extent, since its last tile
+runs into padding (#741). The symbol is the excess rather than the padded extent because it stays
+below the count, which keeps CP-SAT's products over it within the solver's integer bound. The cost
+model scales the op's output traffic and pointwise compute by `1 + padding / device extent`, so the
+solve sees the work the padding costs. `predict_ops`'s real model has many more terms (turnaround,
+replicated-read pricing, access-pattern bandwidth overrides, and per-bundle dedup for a
+graph-boundary input a fused kernel's clone-in loads only once — see its docstring); simplified down
+to the shape that matters for co-optimization:
 
 ```python
 # Build: walk the graph once, symbols only, nothing bound yet.

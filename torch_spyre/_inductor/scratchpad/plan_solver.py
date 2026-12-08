@@ -414,6 +414,17 @@ class CoreDivisionBuffer(LifetimeBoundBuffer):
         count = tiling.count_for((host_dim, False))
         return max(device, count * ceil_div(extent, count))
 
+    def padding(self, host_dim: int, tiling: TileSpec) -> int:
+        """How far :meth:`padded_extent` runs past the device extent: 0 unless
+        ``tiling`` divides output range ``host_dim`` unevenly, and then less
+        than the tile count, since ``count * ceil(extent / count) < extent +
+        count`` and the device extent holds the range. That bound is why the
+        cost model's symbol (:attr:`sym_paddings`) is this rather than the
+        padded extent: a CP-SAT product over the padded extent of a long dim
+        passes the solver's integer bound."""
+        _, device = self.padded_extents[host_dim]
+        return self.padded_extent(host_dim, tiling) - device
+
     def per_core_size(self, division: int) -> int:
         """Bytes per core after output partitioning and output tiling.
 
@@ -501,13 +512,15 @@ class CoreDivisionBuffer(LifetimeBoundBuffer):
         }
 
     @property
-    def sym_padded_extents(self) -> dict[int, sympy.Symbol]:
-        """Symbolic stand-in for :meth:`padded_extent` under the chosen
-        division: one symbol per output range in :attr:`padded_extents`, bound
-        like the tile counts (:attr:`sym_tile_counts`) are. The cost model
-        scales the op's output work by it over the device extent."""
+    def sym_paddings(self) -> dict[int, sympy.Symbol]:
+        """Symbolic stand-in for :meth:`padding` under the chosen division: one
+        symbol per output range in :attr:`padded_extents`, bound like the tile
+        counts (:attr:`sym_tile_counts`) are. The cost model scales the op's
+        output work by ``1 + padding / device extent``."""
         return {
-            dim: sympy.Symbol(f"padded_{self.name}_o{dim}", integer=True, positive=True)
+            dim: sympy.Symbol(
+                f"padding_{self.name}_o{dim}", integer=True, nonnegative=True
+            )
             for dim in self.padded_extents
         }
 
@@ -581,8 +594,8 @@ def solved_bindings(buffers: Sequence["LifetimeBoundBuffer"]) -> dict:
     chosen division binds its ``division`` index and each per-axis split
     symbol to that division's split (1 for an axis it does not split), and
     each tile-count symbol to that division's tile count (1 for an axis it
-    does not tile), and each padded-extent symbol to that division's padded
-    extent. The same reading the annealer applies to a candidate plan."""
+    does not tile), and each padding symbol to that division's padding. The
+    same reading the annealer applies to a candidate plan."""
     bindings: dict = {}
     for buf in buffers:
         bindings[buf.sym_is_lx] = 1 if buf.address is not None else 0
@@ -597,8 +610,8 @@ def solved_bindings(buffers: Sequence["LifetimeBoundBuffer"]) -> dict:
         tiling = divisions[chosen].tiling
         for key, sym in buf.sym_tile_counts.items():
             bindings[sym] = tiling.count_for(key)
-        for dim, sym in buf.sym_padded_extents.items():
-            bindings[sym] = buf.padded_extent(dim, tiling)
+        for dim, sym in buf.sym_paddings.items():
+            bindings[sym] = buf.padding(dim, tiling)
     return bindings
 
 

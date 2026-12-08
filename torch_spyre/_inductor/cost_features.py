@@ -1396,8 +1396,9 @@ def extract_op_features(
     ``work_slices`` is for the core split (see :func:`_candidate_tiling`).
     ``sym_padding`` goes with it: output loop variable -> how much further
     than the device extent the candidate tiling runs the op along the dim it
-    tiles, a ratio of at least 1, concrete or over the solver's padded-extent
-    symbols (``CoreDivisionBuffer.sym_padded_extents``). A count that does not
+    tiles, a ratio of at least 1, concrete or ``1 + padding / device extent``
+    over the solver's padding symbols (``CoreDivisionBuffer.sym_paddings``),
+    which stay small enough for CP-SAT's products. A count that does not
     divide its range makes every tile ``ceil(extent / count)`` long, so the
     last runs into padding (#741 stage 2): the op computes and writes that much
     more output. Its reads need no such scaling, since a source it advances

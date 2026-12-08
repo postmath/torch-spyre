@@ -3614,39 +3614,80 @@ class TestIdleCoreTiebreak(TestCase):
                 self.assertEqual(_cores_used(planned, "tied"), [32] * 5)
 
 
-def _uneven_menu(name):
-    """A buffer offered tilings of 1, 2 and 3 on an output range of 10 whose
-    device extent is 10: 3 is uneven, so its tiles of 4 run the op over 12
-    (#741 stage 2)."""
+def _uneven_menu(name, counts=(1, 2, 3), extent=10):
+    """A buffer offered tilings of ``counts`` on an output range of ``extent``
+    whose device extent is the same. By default 3 is uneven, so its tiles of 4
+    run the op over 12, 2 past the device extent (#741 stage 2)."""
     buffer = CoreDivisionBuffer(
         name,
         64,
         [0, 1],
         core_divisions=[
-            CoreDivision(tiling=TileSpec((TileAxis(host_dim=0, count=count),)))
-            for count in (1, 2, 3)
+            CoreDivision(
+                tiling=TileSpec((TileAxis(host_dim=0, count=count),))
+                if count > 1
+                else TileSpec()
+            )
+            for count in counts
         ],
         residency_reason="no consumer reads it from LX",
     )
-    buffer.padded_extents = {0: (10, 10)}
+    buffer.padded_extents = {0: (extent, extent)}
     return buffer
 
 
+def _chosen_count(buffer):
+    tiling = buffer.core_divisions[buffer.chosen_division].tiling
+    return tiling.count_for((0, False))
+
+
 @unittest.skipUnless(_HAS_ORTOOLS, "needs ortools")
-class TestPaddedExtentSymbol(TestCase):
-    """CP-SAT binds a buffer's padded-extent symbol to the chosen tiling's
-    padded extent, so a price on padding steers the choice. (The SA
-    co-optimizer takes tilings from a division space, never from a menu; its
+class TestPaddingSymbol(TestCase):
+    """CP-SAT binds a buffer's padding symbol to how far the chosen tiling runs
+    the op past the device extent, so a price on padding steers the choice. (The
+    SA co-optimizer takes tilings from a division space, never from a menu; its
     binding is tested in ``test_sa_cooptimizer.py``.)"""
 
+    def _plan(self, buffers, cost_expr):
+        return CpSatLayoutSolver(
+            buffers, size=LARGE_SIZE, alignment=1
+        ).plan_layout_and_core_divisions(cost_expr)
+
     def test_padding_is_bound_per_division(self):
+        """More tiles earn 100 each; the padding costs ``weight`` a unit. Count
+        3 wins under a weight below 50 and loses to 2 above it, which holds
+        only if the solve binds its padding to 2 (and 2's to 0)."""
         buffer = _uneven_menu("u")
-        (padded,) = buffer.sym_padded_extents.values()
+        (padding,) = buffer.sym_paddings.values()
+        self.assertEqual(padding.name, "padding_u_o0")
         self.assertEqual(
-            [buffer.padded_extent(0, cd.tiling) for cd in buffer.core_divisions],
-            [10, 10, 12],
+            [buffer.padding(0, cd.tiling) for cd in buffer.core_divisions], [0, 0, 2]
         )
-        self.assertEqual(padded.name, "padded_u_o0")
+        for weight, expected in ((45, 3), (55, 2)):
+            with self.subTest(weight=weight):
+                buffer = _uneven_menu("u")
+                (padding,) = buffer.sym_paddings.values()
+                (count,) = buffer.sym_tile_counts.values()
+                (chosen,) = self._plan([buffer], weight * padding - 100 * count)
+                self.assertEqual(_chosen_count(chosen), expected)
+
+    def test_a_one_entry_menu_binds_its_padding_as_a_constant(self):
+        """A buffer with one division binds its padding as a constant (2 for 3
+        tiles over 10). A second buffer's count is priced by it: ``count * (60 *
+        padding - 100)`` keeps 1 tile only if the padding is above 5/3, and
+        ``count * (100 - 40 * padding)`` only if it is below 5/2."""
+        for name, price in (
+            ("above", lambda p: 60 * p - 100),
+            ("below", lambda p: 100 - 40 * p),
+        ):
+            with self.subTest(name):
+                fixed = _uneven_menu("fixed", counts=(3,))
+                free = _uneven_menu("free", counts=(1, 2))
+                (padding,) = fixed.sym_paddings.values()
+                (count,) = free.sym_tile_counts.values()
+                planned = self._plan([fixed, free], count * price(padding))
+                chosen = {b.name: _chosen_count(b) for b in planned}
+                self.assertEqual(chosen, {"fixed": 3, "free": 1})
 
     def test_a_price_on_padding_steers_away_from_an_uneven_count(self):
         """More tiles pay 1000 / count, so 3 beats 2 by 167 without the
@@ -3654,15 +3695,75 @@ class TestPaddedExtentSymbol(TestCase):
         for priced, expected in ((False, 3), (True, 2)):
             with self.subTest(priced=priced):
                 buffer = _uneven_menu("u")
-                (padded,) = buffer.sym_padded_extents.values()
+                (padding,) = buffer.sym_paddings.values()
                 (count,) = buffer.sym_tile_counts.values()
-                work = 100 * padded if priced else 1000
-                planned = CpSatLayoutSolver(
-                    [buffer], size=LARGE_SIZE, alignment=1
-                ).plan_layout_and_core_divisions(work + 1000 / count)
-                (chosen,) = planned
-                tiling = chosen.core_divisions[chosen.chosen_division].tiling
-                self.assertEqual(tiling.count_for((0, False)), expected)
+                work = 1000 + 100 * padding if priced else 1000
+                (chosen,) = self._plan([buffer], work + 1000 / count)
+                self.assertEqual(_chosen_count(chosen), expected)
+
+    def test_the_padding_of_a_long_dim_stays_within_the_cpsat_bound(self):
+        """The cost model scales an output's traffic by ``1 + padding /
+        extent``, and an LX output's traffic divides by the tile count, so the
+        printer multiplies the padding by the count's inverse. Over a range of
+        600000 the padded extent itself would pass CP-SAT's 2**30 product bound,
+        and the solve would drop its objective; the padding, below the count,
+        does not."""
+        from torch_spyre._inductor.cost_model import (
+            ArgTraffic,
+            CostParams,
+            OpFeatures,
+            predict_ops,
+        )
+
+        extent, cols = 600_000, 64
+        buffer = CoreDivisionBuffer(
+            "long",
+            extent * cols * 2,
+            [0, 1],
+            core_divisions=[
+                CoreDivision(
+                    splits={0: split},
+                    tiling=TileSpec((TileAxis(host_dim=0, count=count),))
+                    if count > 1
+                    else TileSpec(),
+                )
+                for split in (1, 2, 4, 8, 16, 32)
+                for count in (1, 3, 7, 13, 31, 61)
+            ],
+            residency_reason="no consumer reads it from LX",
+        )
+        buffer.padded_extents = {0: (extent, extent)}
+        (padding,) = buffer.sym_paddings.values()
+        (count,) = buffer.sym_tile_counts.values()
+        (split,) = buffer.sym_core_divs.values()
+        lx = buffer.sym_is_lx
+        out_pad = 1 + padding / extent
+        elems = extent * cols
+        op = OpFeatures(
+            name="mul_long",
+            is_reduction=False,
+            out_elems=elems,
+            out_pad=out_pad,
+            cores=split,
+            dtype_bytes=2,
+            compute_op="mul:int32",
+            args=[
+                ArgTraffic(
+                    "long",
+                    "output",
+                    lx,
+                    (elems * (1 - lx) + elems / count * lx) * out_pad,
+                ),
+                ArgTraffic("in0", "input", False, elems),
+            ],
+            tiles_output_dim=sympy.Gt(count, 1),
+            loop_trip=count,
+        )
+        solver = CpSatLayoutSolver([buffer], size=1 << 30, alignment=1)
+        with config.patch({"_cpsat_warn_on_cost_expr": False}):
+            solver.plan_layout_and_core_divisions(predict_ops([op], CostParams()))
+        self.assertTrue(solver.last_solve_stats["objective_used"])
+        self.assertEqual(solver.last_solve_stats["status"], "OPTIMAL")
 
 
 if __name__ == "__main__":

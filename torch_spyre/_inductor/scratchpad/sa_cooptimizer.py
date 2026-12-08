@@ -1027,9 +1027,9 @@ class SaCoOptimizingSolver(CoreDivisionLayoutSolver):
                 value_of[sym] = lambda chosen, resident, idx=idx, key=key: chosen[
                     idx
                 ].tiling.count_for(key)
-            for dim, sym in buf.sym_padded_extents.items():
+            for dim, sym in buf.sym_paddings.items():
                 value_of[sym] = lambda chosen, resident, idx=idx, dim=dim, buf=buf: (
-                    buf.padded_extent(dim, chosen[idx].tiling)
+                    buf.padding(dim, chosen[idx].tiling)
                 )
         charges, cost_expr = self._split_relayout_charges(cost_expr)
         try:

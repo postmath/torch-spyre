@@ -1562,19 +1562,19 @@ class CostExprScoringTest(TestCase):
         )
         self.assertEqual(solver._score_fn([tiled], frozenset()), 0)
 
-    def test_the_padded_extent_symbol_drives_the_score(self):
+    def test_the_padding_symbol_drives_the_score(self):
         # An uneven count runs the last tile into padding (#741 stage 2): the
-        # buffer's padded-extent symbol binds to count * ceil(extent / count)
-        # under the chosen config's tiling, and to the device extent where the
+        # buffer's padding symbol binds to count * ceil(extent / count) less the
+        # device extent under the chosen config's tiling, and to 0 where the
         # count divides the range or the axis is untiled.
         buf = _cdbuf("A", [], {})
         buf.division_space = _two_axis_space(tiling=_tiling_space({0: [2, 3]}))
         buf.padded_extents = {0: (10, 10)}
         solver = SaCoOptimizingSolver([buf], 1 << 30, 128)
-        (sym,) = buf.sym_padded_extents.values()
+        (sym,) = buf.sym_paddings.values()
         solver.plan_layout_and_core_divisions(sym * 10)
         self.assertIsNotNone(solver._score_fn)
-        expected = {TileSpec(): 10, _tile(2): 10, _tile(3): 12}
+        expected = {TileSpec(): 0, _tile(2): 0, _tile(3): 2}
         for tiling, extent in expected.items():
             with self.subTest(tiling=tiling):
                 config = _config(CoreDivision(splits={_AXIS_0: 2}, tiling=tiling))

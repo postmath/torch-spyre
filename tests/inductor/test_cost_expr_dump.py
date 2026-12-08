@@ -116,10 +116,10 @@ def test_solved_bindings_bind_the_chosen_tiling_per_axis():
     assert rec["objective_ns"] == 41.0
 
 
-def test_solved_bindings_bind_the_padded_extent_of_the_chosen_tiling():
+def test_solved_bindings_bind_the_padding_of_the_chosen_tiling():
     # An uneven count runs the op past the device extent (#741 stage 2): 3
-    # tiles of 4 over a range of 10 make 12, which the replay binds, and the
-    # footprint is the predicted tile, not size / count.
+    # tiles of 4 over a range of 10 make 12, 2 past it, which the replay binds,
+    # and the footprint is the predicted tile, not size / count.
     tiling = TileSpec((TileAxis(host_dim=0, count=3),))
     t = CoreDivisionBuffer(
         "T",
@@ -129,11 +129,11 @@ def test_solved_bindings_bind_the_padded_extent_of_the_chosen_tiling():
     )
     t.padded_extents = {0: (10, 10)}
     t.tile_sizes = {tiling: 256}
-    (padded,) = t.sym_padded_extents.values()
+    (padding,) = t.sym_paddings.values()
     t.address = 0
-    for division, extent, per_core in ((0, 10, 640), (1, 12, 128)):
+    for division, excess, per_core in ((0, 0, 640), (1, 2, 128)):
         t.chosen_division = division
-        assert solved_bindings([t])[padded] == extent
+        assert solved_bindings([t])[padding] == excess
         assert t.per_core_size(division) == per_core
 
 
