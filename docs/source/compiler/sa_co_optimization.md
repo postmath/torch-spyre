@@ -109,8 +109,8 @@ HBM traffic residency then frees. A count that does not divide its axis (#741) h
 priced through `sym_paddings`: output traffic always, compute for a pointwise op only. The companion
 charge moves the padded full buffer (`CoreDivisionBuffer.padded_size`), while an outside consumer
 reads only its own extent of it. Such a count is offered only where every read advancing along the
-axis already holds the padding, and never to relieve a span: the span check judges it by the untiled
-op.
+axis already holds the padding, never to a matmul (whose MACs the padding does not yet scale), and
+never to relieve a span: the span check judges it by the untiled op.
 
 The tiling half is attached only where `CoOptimizingAllocator._solver_chooses_tilings` holds: a
 solver that both `generates_divisions()` and `chooses_tilings()` (this engine), and

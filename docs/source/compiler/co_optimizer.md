@@ -256,10 +256,11 @@ a count that does not divide it also carries `sym_paddings`: how far past the de
 then runs along that dim, `count * ceil(extent / count)` less the device extent, since its last tile
 runs into padding (#741). The symbol is the excess rather than the padded extent because it stays
 below the count, which keeps CP-SAT's products over it within the solver's integer bound. The cost
-model scales the op's output traffic and pointwise compute by `1 + padding / device extent`, so the
-solve sees the work the padding costs. The copy of an escaping buffer out to HBM is priced at the
-padded size too (`CoreDivisionBuffer.padded_size`). `predict_ops`'s real model has many more terms
-(turnaround, replicated-read pricing, access-pattern bandwidth overrides, and per-bundle dedup for a
+model scales the op's output traffic by `1 + padding / device extent`, and its compute by the same
+factor for a pointwise op only; matmuls are never offered such a count, since their MACs are not
+scaled yet. The copy of an escaping buffer out to HBM is priced at the padded size too
+(`CoreDivisionBuffer.padded_size`). `predict_ops`'s real model has many more terms (turnaround,
+replicated-read pricing, access-pattern bandwidth overrides, and per-bundle dedup for a
 graph-boundary input a fused kernel's clone-in loads only once — see its docstring); simplified down
 to the shape that matters for co-optimization:
 

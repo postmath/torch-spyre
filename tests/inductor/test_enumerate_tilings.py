@@ -45,7 +45,7 @@ from torch.utils._sympy.functions import ModularIndexing
 
 from torch_spyre._C import SpyreTensorLayout
 from torch_spyre._inductor import config
-from torch_spyre._inductor.constants import BATCH_MATMUL_OP
+from torch_spyre._inductor.constants import BATCH_MATMUL_FP8_OP, BATCH_MATMUL_OP
 from torch_spyre._inductor.ir import FixedTiledLayout
 from torch_spyre._inductor.scratchpad.plan_solver import TileAxis, TileSpec
 from torch_spyre._inductor.wsr import enumerate_tilings as enumerate_tilings_module
@@ -307,10 +307,12 @@ class TestUnevenEnumeration(unittest.TestCase):
         self.assertIn("no graph", refused)
 
     def test_a_matmul_is_offered_none(self):
-        op = _reduction_op((10, 64), (64,), reduction_type=BATCH_MATMUL_OP)
-        counts, refused = self._uneven(op, SimpleNamespace())
-        self.assertEqual(counts, [])
-        self.assertIn("matmul", refused)
+        for reduction_type in (BATCH_MATMUL_OP, BATCH_MATMUL_FP8_OP):
+            with self.subTest(reduction_type):
+                op = _reduction_op((10, 64), (64,), reduction_type=reduction_type)
+                counts, refused = self._uneven(op, SimpleNamespace())
+                self.assertEqual(counts, [])
+                self.assertIn("matmul", refused)
 
 
 class TestReductionEnumeration(unittest.TestCase):

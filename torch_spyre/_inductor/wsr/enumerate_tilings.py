@@ -94,7 +94,7 @@ from torch._inductor.ir import ComputedBuffer, Operation, Reduction
 from torch._inductor.virtualized import NullHandler, V
 
 from .. import config
-from ..constants import BATCH_MATMUL_OP
+from ..constants import MATMUL_REDUCTION_OPS
 from ..loop_facts import is_looped
 from ..errors import Unsupported
 from ..ir import FixedTiledLayout
@@ -155,7 +155,7 @@ def _uneven_split_counts(
     option then lowers whatever loop group the solve puts the op in, and
     prediction cannot refuse a count enumeration offered.
     """
-    if getattr(op.data, "reduction_type", None) == BATCH_MATMUL_OP:
+    if getattr(op.data, "reduction_type", None) in MATMUL_REDUCTION_OPS:
         # The cost model prices a matmul from its output's device size and does
         # not yet scale its MACs by the padding an uneven tile computes, so it
         # would choose such a tiling blind to that work (#741 stage 3).
