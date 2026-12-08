@@ -145,15 +145,14 @@ def _uneven_split_counts(
     ``None`` (#741 stage 2).
 
     A matmul has none yet (see below). A count qualifies when it is the
-    smallest for its tile extent (module
-    docstring), stays within ``_MAX_AUTO_TILE_SPLIT_COUNT``, leaves a Reduction
-    op more than a unit tile (as ``_split_candidates_for_host_dim`` requires),
-    cuts no input stick, and predicts (:func:`~.tile_prediction.predict_frame`):
-    that resolves the axis and resizes the output's device layout as the
-    lowering would, and asks ``uneven_tiling_reason`` with no tile exempt, so
-    every read advancing along the dim must already hold the padding. The
-    option then lowers whatever loop group the solve puts the op in, and
-    prediction cannot refuse a count enumeration offered.
+    smallest for its tile extent (module docstring), stays within
+    ``_MAX_AUTO_TILE_SPLIT_COUNT``, cuts no input stick, and predicts
+    (:func:`~.tile_prediction.predict_frame`): that resolves the axis and
+    resizes the output's device layout as the lowering would, and asks
+    ``uneven_tiling_reason`` with no tile exempt, so every read advancing along
+    the dim must already hold the padding. The option then lowers whatever
+    loop group the solve puts the op in, and prediction cannot refuse a count
+    enumeration offered.
     """
     if getattr(op.data, "reduction_type", None) in MATMUL_REDUCTION_OPS:
         # The cost model prices a matmul from its output's device size and does
@@ -164,6 +163,9 @@ def _uneven_split_counts(
         extent = int(op.data.ranges[host_dim])
     except (TypeError, ValueError):
         return [], None
+    # Every tile here is longer than 1, as _split_candidates_for_host_dim
+    # requires of a Reduction op: a tile of 1 needs a count of at least the
+    # extent, and the only one in range, the extent itself, divides it.
     candidates = []
     for count in range(2, min(extent, _MAX_AUTO_TILE_SPLIT_COUNT) + 1):
         if extent % count == 0:
@@ -171,8 +173,6 @@ def _uneven_split_counts(
         tile = int(tile_extent(extent, count))
         if (count - 1) * tile >= extent:
             continue  # the last trip would be padding only
-        if isinstance(op.data, Reduction) and tile <= 1:
-            continue
         candidates.append((count, tile))
     if not candidates:
         return [], None

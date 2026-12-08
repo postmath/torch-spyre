@@ -89,10 +89,10 @@ per-core span too, so `MAX_SPAN_BYTES` can admit a split map the untiled op cann
 also computes its own span floors (`span_floors`), so a tiling that shrinks a span lowers them. The
 per-axis domains are therefore not nested: under a count that divides its axis, a divisor of the
 per-tile extent divides the whole one, but a per-tile domain can hold a factor below the untiled
-floor. Every move draws an axis's factors
-from the domain of the tiling at hand (`OpSplitSpace.factor_domains_at`): the flip, the recolor
-anchor and the view inverse alike. The joint verdict is not nested either, so whatever falls back
-from a tiled config to its untiled twin checks the twin, as the recolor anchor does.
+floor. Every move draws an axis's factors from the domain of the tiling at hand
+(`OpSplitSpace.factor_domains_at`): the flip, the recolor anchor and the view inverse alike. The
+joint verdict is not nested either, so whatever falls back from a tiled config to its untiled twin
+checks the twin, as the recolor anchor does.
 
 So a tiling can pair with smaller splits than the untiled op can take. An op that fits at no split
 untiled is still tiled, if at all, by the opt-in span-overflow pass before the search, and an op

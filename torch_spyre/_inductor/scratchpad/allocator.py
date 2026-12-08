@@ -3144,10 +3144,13 @@ def _spec_within_read_distance(
 
     The validator divides exactly, so a spec whose count does not divide an
     output range (#741 stage 2) is judged by the untiled op instead. That is
-    sound: a tile reads a subset of what the untiled op reads, through the
-    same indices, and writes a smaller buffer of its own, so no span grows.
-    An uneven count is therefore never offered to relieve a span, only to
-    shrink a working set.
+    sound: each tile runs the op's indices over an extent of ``ceil(N /
+    count)``, at most the untiled op's ``N``, through the same strides, so
+    none of its reads spans further than the untiled op's (a tile's offset,
+    the last one's into padding included, moves where a read starts, not how
+    far it reaches), and it writes a smaller buffer of its own, so no span
+    grows. An uneven count is therefore never offered to relieve a span, only
+    to shrink a working set.
     """
     from torch_spyre._inductor.wsr.span_overflow_hint_analysis import (
         _remaining_span_candidates_after_tile,
@@ -3336,13 +3339,12 @@ def _uneven_tile_sizes(
 
 def _solvable_tilings(buffer: CoreDivisionBuffer) -> list[TileSpec]:
     """Every tiling the solve may choose for ``buffer``: one on its menu, or
-    one the SA co-optimizer may generate from its division space."""
+    one the SA co-optimizer may generate from its division space (every spec
+    the space admits, nested ones included)."""
     tilings = dict.fromkeys(cd.tiling for cd in buffer.core_divisions)
     space = buffer.division_space
     if space is not None and space.tiling is not None:
-        for dim in space.tiling.output_dims:
-            for count in space.tiling.counts(dim):
-                tilings[TileSpec((TileAxis(dim, count),))] = None
+        tilings.update(dict.fromkeys(space.tiling.enumerate()))
     return list(tilings)
 
 
@@ -3385,8 +3387,8 @@ def check_priced_footprints(
 
     The solve divides the buffer's *total* size by
     ``output_partition * output_tile_count`` -- or, for an uneven tiling, the
-    predicted tile by ``output_partition`` (``tile_sizes``); the apply divides the op's
-    ranges per dim and rebuilds the device layout through
+    predicted tile by ``output_partition`` (``tile_sizes``); the apply divides
+    the op's ranges per dim and rebuilds the device layout through
     ``_resize_device_layout``. Those agree only if resizing divides the
     device byte size exactly -- plausible, since ``build_tiling_space`` never
     tiles the stick dim, but per-dim device padding could re-round. An
@@ -3421,12 +3423,21 @@ def check_priced_footprints(
                 priced,
             )
         elif applied > priced:
+            if tiling in buffer.tile_sizes:
+                how = (
+                    f"a predicted tile of {buffer.tile_sizes[tiling]} bytes "
+                    f"over {partition} cores"
+                )
+            else:
+                how = (
+                    f"{buffer.size} bytes over {partition} cores x "
+                    f"{tiling.output_tile_count} tiles"
+                )
             raise Unsupported(
                 f"{buffer.name}: placed at a per-core footprint of {priced} "
-                f"bytes under tiling {tiling.label} ({buffer.size} bytes over "
-                f"{partition} cores x {tiling.output_tile_count} tiles), but "
-                f"the applied graph gives {applied}; its LX address is spaced "
-                "for a footprint the graph does not have"
+                f"bytes under tiling {tiling.label} ({how}), but the applied "
+                f"graph gives {applied}; its LX address is spaced for a "
+                "footprint the graph does not have"
             )
 
 

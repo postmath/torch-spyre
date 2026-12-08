@@ -359,12 +359,13 @@ def predict_frame(op: ComputedBuffer, tiling: TileSpec) -> PredictedFrame | None
     Returns ``None`` for a tiling that cannot be predicted onto ``op``: one
     :func:`try_resolve_tile_axis_loop_vars` could not resolve (so one
     ``tile_spec_to_dim_hints`` could not lower either), one whose output layout
-    is not predictable even though lowering would accept it, one whose reduction
-    extents do not divide evenly, and one whose output extents do not divide
-    evenly where the last tile may not run into padding. Rejection is by return value, not by
-    exception, because callers *enumerate* candidates: a spec that cannot be
-    predicted is one to drop from the menu, not a compilation failure. The
-    reason is logged at debug rather than discarded.
+    is not predictable even though lowering would accept it, one whose
+    reduction extents do not divide evenly, and one whose output extents do
+    not divide evenly where the last tile may not run into padding. Rejection
+    is by return value, not by exception, because callers *enumerate*
+    candidates: a spec that cannot be predicted is one to drop from the menu,
+    not a compilation failure. The reason is logged at debug rather than
+    discarded.
 
     ``None`` is also what ``_prepare_per_core_view`` returns for a buffer no
     candidate can be viewed through, so a caller pricing candidates already has
