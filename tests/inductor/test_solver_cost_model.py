@@ -813,6 +813,51 @@ def test_a_tiled_graph_outputs_write_is_priced_in_full(monkeypatch, is_graph_out
         assert at(output.elems, 1, count) == (64 if is_graph_output else 64 // count)
 
 
+def test_extractor_scales_the_output_by_the_padding_an_uneven_tiling_computes(
+    monkeypatch,
+):
+    """An uneven candidate tiling runs its last tile into padding (#741 stage
+    2): ``sym_padding`` scales the output's traffic and sets ``out_pad``, which
+    the pointwise compute term reads, and leaves the reads alone, since a
+    source the op advances through already holds the padded extent."""
+    from torch._inductor.virtualized import V
+
+    row = sympy.Symbol("row", integer=True)
+    tile = sympy.Symbol("tile_buf1_o0", integer=True, positive=True)
+    pad = sympy.Symbol("padding_buf1_o0", integer=True, nonnegative=True)
+    is_lx = sympy.Symbol("is_lx_buf1", integer=True, nonnegative=True)
+    op = _extractable_op("buf1", ["buf0"])
+    rw = op.get_read_writes()
+    rw.writes.append(SimpleNamespace(index=row))
+    op.get_read_writes = lambda: rw
+    monkeypatch.setattr(dcm, "iteration_space_from_op", lambda _: {row: 64})
+    monkeypatch.setattr(dcm, "_indirect_write_elems", lambda *_: None)
+    graph = _StubGraph(inputs=[], outputs=[])
+    graph.get_buffer = lambda name: _extractable_op(name, [])
+
+    def extract(**kwargs):
+        with V.set_graph_handler(graph):
+            return dcm.extract_op_features(
+                op, {row: 1}, is_lx={"buf1": is_lx}, sym_tiling={row: tile}, **kwargs
+            )
+
+    def elems(feature):
+        return {a.name: a.elems for a in feature.args}
+
+    plain = extract()
+    padded = extract(sym_padding={row: 1 + pad / 64})
+    assert plain.out_pad == 1
+    assert padded.out_pad == 1 + pad / 64
+    assert elems(plain)["op_buf1"].free_symbols == {is_lx, tile}
+    assert (
+        sympy.simplify(
+            elems(padded)["op_buf1"] - elems(plain)["op_buf1"] * (1 + pad / 64)
+        )
+        == 0
+    )
+    assert elems(padded)["buf0"] == elems(plain)["buf0"]
+
+
 @pytest.mark.parametrize("placement", [None, {"buf0": True, "buf1": False}])
 def test_extractor_without_buffers_keeps_committed_or_explicit_placement(placement):
     from torch._inductor.virtualized import V
