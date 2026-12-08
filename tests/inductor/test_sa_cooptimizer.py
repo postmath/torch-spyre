@@ -2627,6 +2627,21 @@ class CompanionBufferPricingTest(TestCase):
         solver.chosen[0] = _tiled(solver, 0)
         self.assertEqual(solver._companion_bytes(set()), 2 * self.SIZE)
 
+    def test_an_uneven_tiling_copies_out_its_padding(self):
+        # 4 tiles of 3 over a range of 10 pad the full buffer to 12 rows (#741),
+        # and the copy moves all of them; each outside reader reads only its own
+        # 10.
+        padded = math.ceil(self.SIZE * 12 / 10)
+        for resident, expected in (
+            ({0}, padded + 2 * self.SIZE),
+            (set(), 2 * padded),
+        ):
+            with self.subTest(resident=bool(resident)):
+                solver = _run_solver("ABC", parents={"B": ["A"], "C": ["A"]})
+                solver._bufs[0].padded_extents = {0: (10, 10)}
+                solver.chosen[0] = _tiled(solver, 0)
+                self.assertEqual(solver._companion_bytes(resident), expected)
+
     def test_a_resident_tiled_graph_output_pays_nothing(self):
         # The copy's write IS the externally visible write, which the model
         # charges whether or not the buffer is resident (#4271), so it replaces

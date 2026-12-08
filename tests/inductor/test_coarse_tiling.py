@@ -7027,6 +7027,10 @@ class TestPredictFrame(unittest.TestCase):
         self.assertEqual(
             [buffer.padding(0, cd.tiling) for cd in buffer.core_divisions], [0, 0, 2]
         )
+        self.assertEqual(
+            [buffer.padded_size(cd.tiling) for cd in buffer.core_divisions],
+            [1280, 1280, 1536],
+        )
 
     def test_an_uneven_output_axis_over_an_unpadded_source_is_refused(self):
         tiling = TileSpec((TileAxis(0, 3),))

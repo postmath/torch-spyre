@@ -2054,6 +2054,32 @@ class TestCpSatJointDivision(JointDivisionSolverTests, TestCase):
         self.assertIsNotNone(res["b"].address)
         self.assertIsNotNone(res["c"].address)
 
+    def test_a_cut_copies_out_the_padding_of_an_uneven_tiling(self):
+        # p is tiled 5 or 6 ways over 12 rows, and its reader c is untiled, so
+        # p is cut either way. 5 tiles of 3 pad the full buffer to 15 rows
+        # (#741), and the copy moves all of them, resident or spilled; 6 tiles
+        # of 2 pad nothing. Priced at the unpadded size, the two tie on
+        # traffic and the tile-count tiebreak takes 5.
+        for capacity in (1 << 20, 1):
+            with self.subTest(resident=capacity > 1):
+                p = CoreDivisionBuffer(
+                    "p",
+                    1200,
+                    [0, 1],
+                    core_divisions=[
+                        CoreDivision(tiling=TileSpec((TileAxis(0, count),)))
+                        for count in (5, 6)
+                    ],
+                )
+                p.padded_extents = {0: (12, 12)}
+                c = CoreDivisionBuffer(
+                    "c", 1200, [1, 2], core_divisions=_whole(), parents=["p"]
+                )
+                res = self._plan([p, c, self._sink("c")], size=capacity)
+                self.assertEqual((res["p"].address is not None), capacity > 1)
+                tiling = res["p"].core_divisions[res["p"].chosen_division].tiling
+                self.assertEqual(tiling.count_for((0, False)), 6)
+
     def test_a_tiled_graph_output_resides_as_a_tile(self):
         # Nothing reads a graph output from LX while it is untiled. Tiled, its
         # copy op does, so the bar holds only for the untiled candidate.

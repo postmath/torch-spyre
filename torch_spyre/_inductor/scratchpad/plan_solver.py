@@ -425,6 +425,20 @@ class CoreDivisionBuffer(LifetimeBoundBuffer):
         _, device = self.padded_extents[host_dim]
         return self.padded_extent(host_dim, tiling) - device
 
+    def padded_size(self, tiling: TileSpec) -> int:
+        """Bytes of this buffer once ``tiling`` has run its op: :attr:`size`
+        grown along each dim the tiling pads (:meth:`padded_extent` over the
+        device extent), rounded up. An uneven tiling pads the full buffer
+        (``padded_full_device_layout``), so the copy op that fills it from the
+        tiles moves this many bytes; a consumer that reads it reads only its
+        own extent, :attr:`size`."""
+        size = self.size
+        for dim, (_, device) in self.padded_extents.items():
+            padded = self.padded_extent(dim, tiling)
+            if padded != device:
+                size = ceil_div(size * padded, device)
+        return size
+
     def per_core_size(self, division: int) -> int:
         """Bytes per core after output partitioning and output tiling.
 

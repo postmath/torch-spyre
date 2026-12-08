@@ -1925,7 +1925,9 @@ class SaCoOptimizingSolver(CoreDivisionLayoutSolver):
         tile count.
 
         Per escaping buffer of ``size`` bytes, with ``r`` consumers outside its
-        run, the difference between the applied graph and the extracted one is:
+        run, the difference between the applied graph and the extracted one is
+        as follows, where the copy op's two terms are of the padded size instead
+        under an uneven tiling (``CoreDivisionBuffer.padded_size``, #741):
 
         * the copy op's read of the per-tile scratch, ``size`` when that scratch
           is in HBM and free when it is resident;
@@ -1983,8 +1985,12 @@ class SaCoOptimizingSolver(CoreDivisionLayoutSolver):
                 # scratch and allocates no full buffer at all.
                 continue
             size = max(0, buf.size)
-            copy_read = 0 if idx in resident else size
-            copy_write = copy_read if is_graph_output else size
+            # An uneven tiling pads the full buffer, and the copy op moves the
+            # padding with each tile; an outside consumer reads only its own
+            # extent of the padded buffer.
+            copied = max(0, buf.padded_size(self.chosen[idx].tiling))
+            copy_read = 0 if idx in resident else copied
+            copy_write = copy_read if is_graph_output else copied
             outside_reads = size * outside if idx in resident else 0
             yield (lo, hi), copy_read + copy_write + outside_reads
 
