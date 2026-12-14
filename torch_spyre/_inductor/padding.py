@@ -275,6 +275,103 @@ def pad_iteration_space(
     )
 
 
+def carry_input_padding(
+    out_stl: SpyreTensorLayout,
+    output_dep: MemoryDep,
+    reads: Iterable[tuple[SpyreTensorLayout, MemoryDep]],
+) -> SpyreTensorLayout:
+    """Return ``out_stl`` with each non-stick dim padded as the op's inputs pad
+    it.
+
+    A layout rule that builds its output STL from the host size (a reduction, or
+    a pointwise op whose output is not laid out like an input) drops an input's
+    padding: the output's dim keeps the host extent, so :func:`pad_iteration_space`
+    finds it unpadded and does not grow the op. This grows such a dim to the
+    padded extent the inputs agree on, so the op can split it as a pointwise op
+    on the padded input itself does. ``valid_elements`` keeps the host extent, so
+    the rows beyond it are padding.
+
+    A device dim of the output is grown only if
+
+    - it is not the stick dim, and its coordinate is a bare iteration var of
+      concrete extent that no other output coordinate mentions;
+    - its device size is that extent: a dim already larger is padded, or holds
+      a slice, and is left alone;
+    - ``valid_elements`` has a key for that dim alone;
+    - :func:`_padded_extent` grows the var over ``reads``: every read of it is a
+      bare non-stick coordinate whose device size is the same padded extent.
+      A read that does not mention it (a broadcast) does not constrain it, and
+      a var no read mentions is not grown;
+    - every such read holds exactly the var's extent in ``valid_elements`` on
+      that dim, so what lies beyond it is padding. A read of a slice of a
+      larger live buffer (the first 61 of 64 rows) carries nothing: padding the
+      output then would be the compiler's choice, not the input's.
+
+    Nothing is grown when a read cannot be coordinatized on its layout (it would
+    be restickified, which drops padding), or when any read's index holds a
+    symbol that is not one of its iteration vars, such as an indirect index, as
+    :func:`_pad_iteration_space` refuses an indirect access.
+
+    Args:
+        out_stl: The candidate output layout.
+        output_dep: The op's write of the output.
+        reads: ``(layout, dep)`` for each input read, one per candidate layout
+            when an input has several: a var grows only if every candidate
+            agrees.
+
+    Returns:
+        ``out_stl`` itself if no dim grows, else a new layout.
+    """
+    out_coords = try_device_coordinates(out_stl, output_dep, None)
+    if out_coords is None:
+        return out_stl
+
+    accesses: list[tuple[list[Expr], list[int]]] = []
+    read_valid_elements = []
+    for stl, dep in reads:
+        # A symbol in the index that is not an iteration var is an indirect
+        # index (or a size): the coordinates below drop it, so check here.
+        if not dep.index.free_symbols <= dep.ranges.keys():
+            return out_stl
+        coords = try_device_coordinates(stl, dep, None)
+        if coords is None or any(coord.has(IndirectAccess) for coord in coords):
+            return out_stl
+        accesses.append((coords, list(stl.device_size)))
+        read_valid_elements.append(stl.valid_elements)
+
+    device_size = list(out_stl.device_size)
+    valid_elements = forward_valid_elements(out_stl)
+    for dim, coord in enumerate(out_coords[:-1]):
+        if not isinstance(coord, Symbol) or coord not in output_dep.ranges:
+            continue
+        extent = sympy.sympify(output_dep.ranges[coord])
+        if not extent.is_Integer or device_size[dim] != extent:
+            continue
+        if (dim,) not in valid_elements:
+            continue
+        if any(c.has(coord) for d, c in enumerate(out_coords) if d != dim):
+            continue
+        grown = _padded_extent(coord, extent, accesses)
+        if grown != extent and all(
+            valid.get((d,)) == extent
+            for (coords, _), valid in zip(accesses, read_valid_elements, strict=True)
+            for d, c in enumerate(coords)
+            if c == coord
+        ):
+            device_size[dim] = int(grown)
+            valid_elements[(dim,)] = int(extent)
+
+    if device_size == list(out_stl.device_size):
+        return out_stl
+    return SpyreTensorLayout(
+        device_size,
+        list(out_stl.stride_map),
+        out_stl.device_dtype,
+        valid_elements,
+        out_stl.element_arrangement,
+    )
+
+
 def _move_ops_before(
     operations: list[Operation], new_ops: list[Operation], anchor: Operation
 ) -> None:

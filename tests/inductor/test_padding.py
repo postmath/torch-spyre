@@ -2035,6 +2035,72 @@ class TestPaddedInputCoreDivision(unittest.TestCase):
             self.assertEqual(out.device_tensor_layout().device_size, ds)
             self.assertEqual(total_core_split(source_codes[0]), sencores)
 
+    @staticmethod
+    def _quarters(*shape: int, seed: int = 0) -> torch.Tensor:
+        """Multiples of 1/4 in [-30, 30]: sums of a few are exact in dl16."""
+        gen = torch.Generator().manual_seed(seed)
+        return (torch.randint(-120, 121, shape, generator=gen) / 4).half()
+
+    @parametrize("rows,padded_rows,sencores", [(61, 64, 4), (251, 256, 8)])
+    def test_broadcast_operand_output_keeps_padding(
+        self, rows, padded_rows, sencores
+    ) -> None:
+        """``t + b``, ``b`` one row of 64 broadcast over ``t``'s padded rows.
+
+        ``b`` is not laid out like the output, so the output's layout is built
+        from its host size. It still takes ``t``'s padded rows, which ``b``,
+        not reading the rows, does not constrain, and the add splits them as
+        ``2 * t`` does (#741 stage 1 item 1).
+        """
+        with ts_inductor_config.patch("sencores", sencores):
+            x_cpu, x_spyre, ds = self._padded_rows_input(
+                rows, padded_rows, self._quarters(rows, 64)
+            )
+            b_cpu = self._quarters(64, seed=1)
+            out, source_codes = run_and_get_code(
+                torch.compile(torch.add, dynamic=False), x_spyre, b_cpu.to("spyre")
+            )
+
+            torch.testing.assert_close(out.cpu(), x_cpu + b_cpu, atol=0.0, rtol=0.0)
+            stl = out.device_tensor_layout()
+            self.assertEqual(stl.device_size, ds)
+            self.assertEqual(stl.valid_elements, {(0, 2): 64, (1,): rows})
+            self.assertEqual(total_core_split(source_codes[0]), sencores)
+
+    @parametrize("rows,padded_rows,sencores", [(61, 64, 4), (251, 256, 8)])
+    def test_reduction_over_another_dim_keeps_padding(
+        self, rows, padded_rows, sencores
+    ) -> None:
+        """``t.sum(1)`` on ``[rows, 3, 64]`` with the rows padded.
+
+        The sum builds its output layout from its host size, ``[rows, 64]``.
+        The rows survive the reduction, so the output takes their padding and
+        the sum splits the padded rows, reducing only the 3 (#741 stage 1 item
+        1; stage 3's reductions over a non-padded dim).
+
+        Each output is a sum of three multiples of 1/4 no larger than 30 in
+        magnitude, exact in dl16, so the comparison uses ``atol=rtol=0``.
+        """
+        x_cpu = self._quarters(rows, 3, 64)
+        base = SpyreTensorLayout([rows, 3, 64], torch.float16)
+        ds = list(base.device_size)
+        self.assertEqual(ds, [3, 1, rows, 64])  # [k, sticks, rows, 64]
+        ds[2] = padded_rows
+        stl = SpyreTensorLayout(
+            ds, base.stride_map, base.device_dtype, base.valid_elements
+        )
+        x_spyre = x_cpu.to(device="spyre", device_layout=stl)
+        with ts_inductor_config.patch("sencores", sencores):
+            out, source_codes = self._compile_and_run(x_spyre, lambda t: t.sum(1))
+
+            torch.testing.assert_close(
+                out.cpu(), x_cpu.float().sum(1).half(), atol=0.0, rtol=0.0
+            )
+            out_stl = out.device_tensor_layout()
+            self.assertEqual(out_stl.device_size, [1, padded_rows, 64])
+            self.assertEqual(out_stl.valid_elements, {(0, 2): 64, (1,): rows})
+            self.assertEqual(total_core_split(source_codes[0]), sencores)
+
 
 if __name__ == "__main__":
     unittest.main()
