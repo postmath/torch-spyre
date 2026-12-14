@@ -613,10 +613,9 @@ class TestCoreDivisionCases:
     def test_cd5_sum_over_the_stick_dim(self):
         """CD5: a row-wise sum on 61 rows padded to 64, 4 cores.
 
-        TODO(#741) stage 3: the sum's output gets a fresh, unpadded layout, so
-        the rows cannot grow and stay 61/1; the cores go to the 128 columns
-        (128/2). Once the output keeps the padding, expect the rows to split
-        64/4.
+        The sum builds its output layout from its host size, and takes the
+        input's padded rows (``carry_input_padding``), so the rows grow and
+        split 64/4.
         """
         x = _quarters(61, 128)
         _assert_exact_in_dl16(x, torch.ones(128, 1))
@@ -626,8 +625,8 @@ class TestCoreDivisionCases:
             [x],
             sencores=4,
         )
-        _check_kernels(codes, [("sum", "61/1", "128/2")])
-        _check_layout(out, [1, 1, 61, 64], {(0,): 1, (1, 3): 1, (2,): 61})
+        _check_kernels(codes, [("sum", "64/4", "128/1")])
+        _check_layout(out, [1, 1, 64, 64], {(0,): 1, (1, 3): 1, (2,): 61})
 
     def test_cd6_sum_over_the_padded_rows(self):
         """CD6: a sum over 61 rows padded to 64, 4 cores.
@@ -747,17 +746,16 @@ class TestCoreDivisionCases:
 
         A pointwise op can take its input's orientation, so it reads ``t``
         transposed and no restickify runs. The output, ``[128, 61]`` in
-        ``t``'s orientation, gets a fresh unpadded layout, which drops the
-        padding; the 61 stay 61/1 and the cores go to the 128 (128/2).
-
-        TODO(#741) stage 3: an output that keeps its input's padding.
+        ``t``'s orientation, gets a layout built from its host size, which
+        takes ``t``'s padded rows (``carry_input_padding``). The rows grow to
+        64, and the cost model splits them and the 128 two ways each.
         """
         x = _quarters(61, 128)
         out, codes = _compile(
             lambda t: t.t() * 2, [_on_device(x, {_ROWS: 64})], [x], sencores=4
         )
-        _check_kernels(codes, [("mul", "61/1", "128/2")])
-        _check_layout(out, [2, 61, 64], _row_valid(61, 128))
+        _check_kernels(codes, [("mul", "64/2", "128/2")])
+        _check_layout(out, [2, 64, 64], _row_valid(61, 128))
 
     def test_cd12_too_small_to_split(self):
         """CD12 (negative): ``2 * t`` on 7 rows padded to 8, 8 cores. The op
