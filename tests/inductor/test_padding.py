@@ -1841,6 +1841,16 @@ class TestPaddedInputCoreDivision(unittest.TestCase):
         return run_and_get_code(torch.compile(f, dynamic=False), x)
 
     @staticmethod
+    def _quarters(*shape: int, seed: int = 0) -> torch.Tensor:
+        """Multiples of 1/4 in [-30, 30], with at most 8 significant bits.
+
+        They are exact in dl16, and so are small multiples and sums of a few of
+        them, so a test on them can compare with CPU at ``atol=rtol=0``.
+        """
+        gen = torch.Generator().manual_seed(seed)
+        return (torch.randint(-120, 121, shape, generator=gen) / 4).half()
+
+    @staticmethod
     def _padded_rows_input(
         rows: int, padded_rows: int, x_cpu: torch.Tensor | None = None
     ) -> tuple[torch.Tensor, torch.Tensor, list[int]]:
@@ -1904,10 +1914,9 @@ class TestPaddedInputCoreDivision(unittest.TestCase):
             patch.object(scratchpad_utils, "clone_at_graph_boundaries", lambda: False),
             ts_inductor_config.patch(sencores=sencores, lx_planning=True),
         ):
-            gen = torch.Generator().manual_seed(0)
-            k = torch.randint(-120, 121, (rows, 64), generator=gen)
-            x_cpu = (k / 4).half()
-            x_cpu, x_spyre, ds = self._padded_rows_input(rows, padded_rows, x_cpu)
+            x_cpu, x_spyre, ds = self._padded_rows_input(
+                rows, padded_rows, self._quarters(rows, 64)
+            )
 
             def f(t):
                 return 2 * t + 1
@@ -1950,10 +1959,9 @@ class TestPaddedInputCoreDivision(unittest.TestCase):
             patch.object(scratchpad_utils, "clone_at_graph_boundaries", lambda: False),
             ts_inductor_config.patch(sencores=sencores, lx_planning=True),
         ):
-            gen = torch.Generator().manual_seed(0)
-            k = torch.randint(-120, 121, (rows, 64), generator=gen)
-            x_cpu = (k / 4).half()
-            x_cpu, x_spyre, ds = self._padded_rows_input(rows, padded_rows, x_cpu)
+            x_cpu, x_spyre, ds = self._padded_rows_input(
+                rows, padded_rows, self._quarters(rows, 64)
+            )
 
             def f(t):
                 y = 2 * t
@@ -1992,9 +2000,9 @@ class TestPaddedInputCoreDivision(unittest.TestCase):
         The input values are multiples of 1/4 that stay exact in dl16 through
         ``3 * t``, so the comparison with CPU uses ``atol=rtol=0``.
         """
-        gen = torch.Generator().manual_seed(0)
-        x_cpu = (torch.randint(-120, 121, (rows, 64), generator=gen) / 4).half()
-        x_cpu, x_spyre, ds = self._padded_rows_input(rows, padded_rows, x_cpu)
+        x_cpu, x_spyre, ds = self._padded_rows_input(
+            rows, padded_rows, self._quarters(rows, 64)
+        )
 
         _RecordLayouts.drain()
         with (
@@ -2034,12 +2042,6 @@ class TestPaddedInputCoreDivision(unittest.TestCase):
             torch.testing.assert_close(out.cpu(), x_cpu * 2, atol=0.0, rtol=0.0)
             self.assertEqual(out.device_tensor_layout().device_size, ds)
             self.assertEqual(total_core_split(source_codes[0]), sencores)
-
-    @staticmethod
-    def _quarters(*shape: int, seed: int = 0) -> torch.Tensor:
-        """Multiples of 1/4 in [-30, 30]: sums of a few are exact in dl16."""
-        gen = torch.Generator().manual_seed(seed)
-        return (torch.randint(-120, 121, shape, generator=gen) / 4).half()
 
     @parametrize("rows,padded_rows,sencores", [(61, 64, 4), (251, 256, 8)])
     def test_broadcast_operand_output_keeps_padding(
